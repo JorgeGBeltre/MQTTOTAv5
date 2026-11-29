@@ -375,6 +375,18 @@ handle() → non-blocking restart
 
 ## Changelog
 
+### v1.0.5
+- Enforced fail-closed signature mode in `requireSignature(true)` (`SECURITY_ECDSA_SHA256` when a public key is configured, otherwise `SECURITY_HMAC_SHA256`), preventing call-order downgrade to unkeyed `SECURITY_SHA256` when invoked prior to `setSecurityKey()`.
+- Replaced `String::equalsIgnoreCase()` with constant-time digest comparison in `_verifyHmac()` and `_verifyHmacFinal()` and removed computed-HMAC logging on mismatch.
+- Pinned outgoing progress, error, and success telemetry strictly to `_otaTopic + "/progress"`, `_otaTopic + "/error"`, and `_otaTopic + "/success"`, ignoring untrusted inbound `Response Topic` overrides.
+- Synchronized `MQTTOTAV5_VERSION` (`MQTTOTAv5.h`), `library.properties`, and `library.json` to `1.0.5`.
+
+### v1.0.4
+- Removed the premature top-of-handler `_ctx.inProgress` rejection in `_handleRawMessage()` so subsequent chunks (`part >= 2`) of active multi-chunk OTA transfers are processed normally while still rejecting unexpected `part == 1` re-entry during an active transfer.
+- Preserved `SECURITY_HMAC_SHA256` (and `SECURITY_HMAC_AND_ECDSA`) inside `requireSignature(true)` instead of downgrading to `SECURITY_SHA256_ONLY` when an HMAC key is configured.
+- Guarded `_base64DecodedSize()` against 0–1 byte inputs (`b64Len < 2`) to prevent `size_t` unsigned underflow and validated `chunk.totalParts > 0` before division in progress computation.
+- Synchronized `MQTTOTAV5_VERSION` (`MQTTOTAv5.h`), `library.properties`, and `library.json` to `1.0.4`.
+
 ### v1.0.3
 - Coexists seamlessly with application `mqtt.onMessage()` handlers via `ESP32_MQTTv5::setRawExclusiveTopic()` (`ESP32_MQTTv5 >= 1.0.4`).
 - Filters incoming raw frames by `_otaTopic` / `MQTTOTAV5_SUB_ID` before allocating `String` payloads and populates `_ctx.lastMsgProps` from `_mqtt->lastInboundProperties()`, restoring full MQTT 5.0 User Property (`sha256`, `hmac_sig`, `ecdsa_sig`, `target_model`, `firmware_version`), `Correlation Data`, and `Response Topic` support.
@@ -382,14 +394,6 @@ handle() → non-blocking restart
 
 ### v1.0.2
 - Added asymmetric `SECURITY_ECDSA_SHA256` signature verification (`setPublicKey`, `setSecurityMode`) alongside SHA-256 and HMAC-SHA256 modes.
-
-## Changelog
-
-### v1.0.4
-- Removed the premature top-of-handler `_ctx.inProgress` rejection in `_handleRawMessage()` so subsequent chunks (`part >= 2`) of active multi-chunk OTA transfers are processed normally while still rejecting unexpected `part == 1` re-entry during an active transfer.
-- Preserved `SECURITY_HMAC_SHA256` (and `SECURITY_HMAC_AND_ECDSA`) inside `requireSignature(true)` instead of downgrading to `SECURITY_SHA256_ONLY` when an HMAC key is configured.
-- Guarded `_base64DecodedSize()` against 0–1 byte inputs (`b64Len < 2`) to prevent `size_t` unsigned underflow and validated `chunk.totalParts > 0` before division in progress computation.
-- Synchronized `MQTTOTAV5_VERSION` (`MQTTOTAv5.h`), `library.properties`, and `library.json` to `1.0.4`.
 
 ### v1.0.1
 - Fixed a boot loop issue caused by calling hardware initialization (`ESP.getEfuseMac()`) in the global constructor.

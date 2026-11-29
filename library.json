@@ -1,6 +1,6 @@
 {
   "name": "MQTTOTAv5",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Secure OTA firmware updates for ESP32 over MQTT v5.0 with SHA-256, HMAC-SHA256, ECDSA-SHA256, and chunked transfer.",
   "keywords": [
     "mqtt",

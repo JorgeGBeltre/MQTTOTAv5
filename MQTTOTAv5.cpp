@@ -172,7 +172,7 @@ void MQTTOTAv5::requireSignature(bool required) {
   if (!required) {
     _securityMode = SECURITY_NONE;
   } else if (_securityMode < SECURITY_HMAC_SHA256) {
-    _securityMode = (_hmacKeyLen > 0) ? SECURITY_HMAC_SHA256 : SECURITY_SHA256;
+    _securityMode = !_publicKey.isEmpty() ? SECURITY_ECDSA_SHA256 : SECURITY_HMAC_SHA256;
   }
   Serial.printf("[MQTTOTAv5] Signature requirement: %s (mapped to mode %d)\n",
                 required ? "ON" : "OFF", _securityMode);
@@ -848,15 +848,29 @@ String MQTTOTAv5::_hmacSha256Hex(const uint8_t *data, size_t len) const {
   return String(hex);
 }
 
+static bool constantTimeHexEqualsOtaV5(const char *a, size_t aLen,
+                                       const char *b, size_t bLen) {
+  if (!a || !b || aLen == 0 || aLen != bLen) {
+    return false;
+  }
+  uint8_t diff = 0;
+  for (size_t i = 0; i < aLen; ++i) {
+    uint8_t ca = (uint8_t)tolower((unsigned char)a[i]);
+    uint8_t cb = (uint8_t)tolower((unsigned char)b[i]);
+    diff |= (uint8_t)(ca ^ cb);
+  }
+  return diff == 0;
+}
+
 bool MQTTOTAv5::_verifyHmac(const uint8_t *data, size_t len,
                             const String &expectedHex) const {
   if (_hmacKeyLen == 0)
     return false;
   String computed = _hmacSha256Hex(data, len);
-  bool ok = computed.equalsIgnoreCase(expectedHex);
+  bool ok = constantTimeHexEqualsOtaV5(computed.c_str(), computed.length(),
+                                       expectedHex.c_str(), expectedHex.length());
   if (!ok) {
-    Serial.printf("[MQTTOTAv5] HMAC mismatch\n  expected: %s\n  computed: %s\n",
-                  expectedHex.c_str(), computed.c_str());
+    Serial.println("[MQTTOTAv5] HMAC mismatch");
   }
   return ok;
 }
@@ -873,10 +887,10 @@ bool MQTTOTAv5::_verifyHmacFinal(const String &expectedHex) {
     snprintf(&hex[i * 2], 3, "%02x", digest[i]);
   }
 
-  bool ok = expectedHex.equalsIgnoreCase(String(hex));
+  bool ok = constantTimeHexEqualsOtaV5(hex, MQTTOTAV5_SHA256_SIZE * 2,
+                                       expectedHex.c_str(), expectedHex.length());
   if (!ok) {
-    Serial.printf("[MQTTOTAv5] HMAC MISMATCH\n  expected: %s\n  computed: %s\n",
-                  expectedHex.c_str(), hex);
+    Serial.println("[MQTTOTAv5] HMAC MISMATCH");
   }
   return ok;
 }
@@ -1039,11 +1053,9 @@ void MQTTOTAv5::_publishProgress(int pct, const String &ver,
   MQTTProperties props;
   props.setContentType("application/json");
   props.setPayloadFormat(1);
-  if (!responseTopic.isEmpty())
-    props.setResponseTopic(responseTopic);
+  (void)responseTopic;
 
-  String topic =
-      responseTopic.isEmpty() ? (_otaTopic + "/progress") : responseTopic;
+  String topic = _otaTopic + "/progress";
   _mqtt->publish(topic, payload, 0, false, &props);
 }
 
@@ -1070,9 +1082,9 @@ void MQTTOTAv5::_publishError(const String &err, const String &ver,
   MQTTProperties props;
   props.setContentType("application/json");
   props.setPayloadFormat(1);
+  (void)responseTopic;
 
-  String topic =
-      responseTopic.isEmpty() ? (_otaTopic + "/error") : responseTopic;
+  String topic = _otaTopic + "/error";
   _mqtt->publish(topic, payload, 0, false, &props);
 }
 
@@ -1097,9 +1109,9 @@ void MQTTOTAv5::_publishSuccess(const String &ver,
   MQTTProperties props;
   props.setContentType("application/json");
   props.setPayloadFormat(1);
+  (void)responseTopic;
 
-  String topic =
-      responseTopic.isEmpty() ? (_otaTopic + "/success") : responseTopic;
+  String topic = _otaTopic + "/success";
   _mqtt->publish(topic, payload, 0, false, &props);
 }
 
