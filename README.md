@@ -375,6 +375,12 @@ handle() → non-blocking restart
 
 ## Changelog
 
+### v1.0.6
+- Defaulted `_securityMode` to `SECURITY_HMAC_SHA256` alongside `_requireSig = true`, auto-promoted `setSecurityKey()` / `setPublicKey()` (with RFC 2104 SHA-256 pre-hashing for keys exceeding 64 bytes), and enforced fail-closed signature/key presence checks before `esp_ota_begin()` so unauthenticated transfers never erase or open flash partitions.
+- Required exact `_otaTopic` topic matching in `begin()` (`onMessageRaw`) and `_onMQTTMessage()`, removing the `MQTTOTAV5_SUB_ID` Subscription Identifier fallback so non-OTA topics cannot reach the OTA parser.
+- Added `setExpectedModel()`, semantic anti-downgrade verification (`allowDowngrade(false)` by default), `ESP_APP_DESC_MAGIC_WORD` header verification, and `setAutoCancelRollback()` / `confirmAppValid()` for post-connectivity boot confirmation.
+- Synchronized `MQTTOTAV5_VERSION` (`MQTTOTAv5.h`), `library.properties`, and `library.json` to `1.0.6`.
+
 ### v1.0.5
 - Enforced fail-closed signature mode in `requireSignature(true)` (`SECURITY_ECDSA_SHA256` when a public key is configured, otherwise `SECURITY_HMAC_SHA256`), preventing call-order downgrade to unkeyed `SECURITY_SHA256` when invoked prior to `setSecurityKey()`.
 - Replaced `String::equalsIgnoreCase()` with constant-time digest comparison in `_verifyHmac()` and `_verifyHmacFinal()` and removed computed-HMAC logging on mismatch.

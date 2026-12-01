@@ -1,6 +1,7 @@
 #ifndef MQTTOTAV5_H
 #define MQTTOTAV5_H
-#define MQTTOTAV5_VERSION "1.0.5"
+#define MQTTOTAV5_VERSION "1.0.6"
+#define MQTTOTAV5_HAS_V106_FEATURES 1
 
 /**
  * @file MQTTOTAv5.h
@@ -21,7 +22,7 @@
  *  - Automatic rollback if boot confirmation fails
  *
  * @author Jorge Gaspar Beltre Rivera
- * @version 1.0.5
+ * @version 1.0.6
  */
 
 #include "ESP32_MQTTv5.h"
@@ -210,7 +211,11 @@ public:
   void setPublicKey(const char *pemKey);
   
   void setSecurityMode(OTAV5SecurityMode mode);
-  void requireSignature(bool required = true); // Deprecated, maps to SECURITY_SHA256 or SECURITY_NONE
+  void requireSignature(bool required = true); // Maps to SECURITY_HMAC_SHA256/ECDSA or SECURITY_NONE
+  void setExpectedModel(const String &model);
+  void allowDowngrade(bool allow = false);
+  void setAutoCancelRollback(bool enable = true);
+  void confirmAppValid();
 
   void onProgress(OTAv5ProgressCb cb);
   void onError(OTAv5ErrorCb cb);
@@ -258,7 +263,8 @@ private:
   uint8_t _hmacKey[64];
   size_t _hmacKeyLen = 0;
   String _publicKey;
-  OTAV5SecurityMode _securityMode = SECURITY_SHA256;
+  String _expectedModel;
+  OTAV5SecurityMode _securityMode = SECURITY_HMAC_SHA256;
   bool _requireSig = true;
 
   OTAv5Context _ctx;
@@ -267,7 +273,9 @@ private:
 
   bool _autoReset = true;
   bool _versionCheck = true;
+  bool _allowDowngrade = false;
   bool _rollbackProtection = true;
+  bool _autoCancelRollback = true;
   bool _enableWill = true;
   bool _overrideExistingWill = false;
   int _maxRetries = MQTTOTAV5_MAX_RETRIES;
@@ -302,6 +310,8 @@ private:
   static bool _verifyImageHeader(const uint8_t *data, size_t len);
 
   bool _checkVersionDiff(const String &newVer) const;
+  static int _compareSemVer(const String &a, const String &b);
+  static bool _looksLikeSemVer(const String &v);
   bool _validatePartition() const;
   void _setState(OTAv5State state);
   void _updateStats(size_t bytes = 0, bool isError = false);
@@ -339,6 +349,14 @@ inline void MQTTOTAv5::enableVersionCheck(bool enable) {
 }
 inline void MQTTOTAv5::enableRollbackProtection(bool enable) {
   _rollbackProtection = enable;
+}
+inline void MQTTOTAv5::setExpectedModel(const String &model) {
+  _expectedModel = model;
+  _expectedModel.trim();
+}
+inline void MQTTOTAv5::allowDowngrade(bool allow) { _allowDowngrade = allow; }
+inline void MQTTOTAv5::setAutoCancelRollback(bool enable) {
+  _autoCancelRollback = enable;
 }
 inline void MQTTOTAv5::setMaxRetries(int n) {
   _maxRetries = (n > 0) ? n : MQTTOTAV5_MAX_RETRIES;

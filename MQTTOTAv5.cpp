@@ -113,12 +113,10 @@ void MQTTOTAv5::begin(ESP32_MQTTv5 &mqtt, const String &device,
                 _otaTopic.c_str());
   _mqtt->onMessageRaw([this](const String &topic, const uint8_t *payload,
                              size_t len, uint8_t qos, bool retain) {
+    if (topic != _otaTopic)
+      return;
     const MQTTProperties &inProps = _mqtt->lastInboundProperties();
     const uint32_t subId = inProps.getSubscriptionIdentifier();
-    const bool forUs =
-        (topic == _otaTopic) || (subId > 0 && subId == MQTTOTAV5_SUB_ID);
-    if (!forUs)
-      return;
     _ctx.lastMsgProps = inProps;
     MQTTMessage msg;
     msg.topic = topic;
@@ -138,13 +136,8 @@ void MQTTOTAv5::begin(ESP32_MQTTv5 &mqtt, const String &device,
   // Subscribe to OTA topic with Subscription Identifier and Message Expiry
   _mqtt->subscribe(_otaTopic, 1, false, false, 0, MQTTOTAV5_SUB_ID);
 
-  if (_rollbackProtection) {
-    const esp_partition_t *running = esp_ota_get_running_partition();
-    if (running && running->subtype >= ESP_PARTITION_SUBTYPE_APP_OTA_0 &&
-        running->subtype <= ESP_PARTITION_SUBTYPE_APP_OTA_MAX) {
-      esp_ota_mark_app_valid_cancel_rollback();
-      Serial.println("[MQTTOTAv5] Boot confirmed — rollback cancelled");
-    }
+  if (_rollbackProtection && _autoCancelRollback) {
+    confirmAppValid();
   }
 
   Serial.println("[MQTTOTAv5] Initialized");
@@ -155,16 +148,44 @@ void MQTTOTAv5::begin(ESP32_MQTTv5 &mqtt, const String &device,
   Serial.printf("  Signature: %s\n", _requireSig ? "REQUIRED" : "optional");
 }
 
+void MQTTOTAv5::confirmAppValid() {
+  const esp_partition_t *running = esp_ota_get_running_partition();
+  if (running && running->subtype >= ESP_PARTITION_SUBTYPE_APP_OTA_0 &&
+      running->subtype <= ESP_PARTITION_SUBTYPE_APP_OTA_MAX) {
+    esp_ota_mark_app_valid_cancel_rollback();
+    Serial.println("[MQTTOTAv5] Boot confirmed — rollback cancelled");
+  }
+}
+
 // Security configuration
 
 void MQTTOTAv5::setSecurityKey(const char *key) {
   if (!key)
     return;
-  _hmacKeyLen = strlen(key);
-  if (_hmacKeyLen > sizeof(_hmacKey))
-    _hmacKeyLen = sizeof(_hmacKey);
-  memcpy(_hmacKey, key, _hmacKeyLen);
-  Serial.printf("[MQTTOTAv5] Security key set (%zu bytes)\n", _hmacKeyLen);
+  size_t rawLen = strlen(key);
+  memset(_hmacKey, 0, sizeof(_hmacKey));
+  if (rawLen > sizeof(_hmacKey)) {
+    mbedtls_sha256_context sha;
+    mbedtls_sha256_init(&sha);
+    mbedtls_sha256_starts(&sha, 0);
+    mbedtls_sha256_update(&sha, (const unsigned char *)key, rawLen);
+    mbedtls_sha256_finish(&sha, _hmacKey);
+    mbedtls_sha256_free(&sha);
+    _hmacKeyLen = MQTTOTAV5_SHA256_SIZE;
+  } else {
+    _hmacKeyLen = rawLen;
+    if (_hmacKeyLen > 0) {
+      memcpy(_hmacKey, key, _hmacKeyLen);
+    }
+  }
+  if (_hmacKeyLen > 0) {
+    _requireSig = true;
+    if (_securityMode < SECURITY_HMAC_SHA256) {
+      _securityMode = SECURITY_HMAC_SHA256;
+    }
+  }
+  Serial.printf("[MQTTOTAv5] Security key set (%zu bytes, mode=%d)\n",
+                _hmacKeyLen, _securityMode);
 }
 
 void MQTTOTAv5::requireSignature(bool required) {
@@ -180,12 +201,18 @@ void MQTTOTAv5::requireSignature(bool required) {
 
 void MQTTOTAv5::setSecurityMode(OTAV5SecurityMode mode) {
   _securityMode = mode;
+  _requireSig = (mode >= SECURITY_HMAC_SHA256);
   Serial.printf("[MQTTOTAv5] Security mode set to: %d\n", _securityMode);
 }
 
 void MQTTOTAv5::setPublicKey(const char *pemKey) {
   if (pemKey) {
     _publicKey = String(pemKey);
+    _publicKey.trim();
+    if (!_publicKey.isEmpty()) {
+      _requireSig = true;
+      _securityMode = SECURITY_ECDSA_SHA256;
+    }
     Serial.println("[MQTTOTAv5] ECDSA Public Key set");
   }
 }
@@ -247,12 +274,7 @@ void MQTTOTAv5::_setupWillMessage() {
 // MQTT callbacks
 
 void MQTTOTAv5::_onMQTTMessage(const MQTTMessage &msg) {
-
-  bool forUs = (msg.topic == _otaTopic);
-  if (!forUs && msg.hasSubscriptionIdentifier) {
-    forUs = (msg.subscriptionIdentifier == MQTTOTAV5_SUB_ID);
-  }
-  if (!forUs)
+  if (msg.topic != _otaTopic)
     return;
 
   _processOTAMessage(msg);
@@ -275,6 +297,32 @@ void MQTTOTAv5::_onMQTTAuth(MQTTReasonCode reason,
 
 // Metadata parsing from MQTT 5.0 User Properties
 
+static bool _matchesExpectedModelList(const String &targetModel,
+                                      const String &expectedList) {
+  if (targetModel.isEmpty() || expectedList.isEmpty())
+    return true;
+  int start = 0;
+  const int n = (int)expectedList.length();
+  while (start < n) {
+    int sep = expectedList.indexOf(',', start);
+    int pipeSep = expectedList.indexOf('|', start);
+    if (sep < 0 || (pipeSep >= 0 && pipeSep < sep))
+      sep = pipeSep;
+    String token = (sep < 0) ? expectedList.substring(start)
+                             : expectedList.substring(start, sep);
+    token.trim();
+    if (!token.isEmpty() &&
+        (targetModel.equalsIgnoreCase(token) ||
+         targetModel.indexOf(token) >= 0 || token.indexOf(targetModel) >= 0)) {
+      return true;
+    }
+    if (sep < 0)
+      break;
+    start = sep + 1;
+  }
+  return false;
+}
+
 bool MQTTOTAv5::_parseMetaFromProps(const MQTTProperties &props,
                                     OTAv5MessageMeta &meta) {
   meta.firmwareVersion = props.getUserProperty("firmware_version");
@@ -287,10 +335,10 @@ bool MQTTOTAv5::_parseMetaFromProps(const MQTTProperties &props,
   meta.expiry = props.getUint32(MESSAGE_EXPIRY_INTERVAL, 0);
   meta.hasExpiry = (meta.expiry > 0);
 
-  // Target model check
-  if (!meta.targetModel.isEmpty() && meta.targetModel != _deviceName) {
-    Serial.printf("[MQTTOTAv5] Ignoring OTA for model=%s (we are %s)\n",
-                  meta.targetModel.c_str(), _deviceName.c_str());
+  if (!_expectedModel.isEmpty() && !meta.targetModel.isEmpty() &&
+      !_matchesExpectedModelList(meta.targetModel, _expectedModel)) {
+    Serial.printf("[MQTTOTAv5] Ignoring OTA for model=%s (expected %s)\n",
+                  meta.targetModel.c_str(), _expectedModel.c_str());
     return false;
   }
 
@@ -342,9 +390,18 @@ bool MQTTOTAv5::_parseChunkFromJson(const String &payload,
       meta.hmacSig.isEmpty() ? String(details["hmac_sig"] | "") : meta.hmacSig;
   chunk.ecdsaSig = 
       meta.ecdsaSig.isEmpty() ? String(details["ecdsa_sig"] | "") : meta.ecdsaSig;
-  chunk.targetModel = meta.targetModel;
+  chunk.targetModel = meta.targetModel.isEmpty()
+                          ? String(details["target_model"] | details["TargetModel"] | "")
+                          : meta.targetModel;
   chunk.correlationId = meta.correlationId;
   chunk.responseTopic = meta.responseTopic;
+
+  if (!_expectedModel.isEmpty() && !chunk.targetModel.isEmpty() &&
+      !_matchesExpectedModelList(chunk.targetModel, _expectedModel)) {
+    Serial.printf("[MQTTOTAv5] Rejecting OTA: target_model='%s' does not match expected '%s'\n",
+                  chunk.targetModel.c_str(), _expectedModel.c_str());
+    return false;
+  }
 
   if (chunk.firmwareVersion.isEmpty()) {
     Serial.println("[MQTTOTAv5] Missing firmware_version in message");
@@ -463,6 +520,34 @@ void MQTTOTAv5::_processOTAMessage(const MQTTMessage &msg) {
 bool MQTTOTAv5::_startChunkedOTA(const OTAv5ChunkData &chunk) {
   Serial.printf("[MQTTOTAv5] Starting chunked OTA — version=%s parts=%d\n",
                 chunk.firmwareVersion.c_str(), chunk.totalParts);
+
+  // Fail closed BEFORE erasing/opening any flash OTA partition
+  if (_requireSig && _securityMode < SECURITY_HMAC_SHA256) {
+    _publishError("Signature required by policy", chunk.firmwareVersion,
+                  chunk.responseTopic);
+    _setState(OTAV5_ERROR);
+    return false;
+  }
+  if (_securityMode == SECURITY_ECDSA_SHA256 &&
+      (chunk.ecdsaSig.isEmpty() || _publicKey.isEmpty())) {
+    _publishError("Missing ecdsa_sig or public key before OTA start",
+                  chunk.firmwareVersion, chunk.responseTopic);
+    _setState(OTAV5_ERROR);
+    return false;
+  }
+  if (_securityMode == SECURITY_HMAC_SHA256 &&
+      (chunk.hmacSig.isEmpty() || _hmacKeyLen == 0)) {
+    _publishError("Missing hmac_sig or security key before OTA start",
+                  chunk.firmwareVersion, chunk.responseTopic);
+    _setState(OTAV5_ERROR);
+    return false;
+  }
+  if (_securityMode == SECURITY_SHA256 && chunk.sha256Hex.isEmpty()) {
+    _publishError("Missing sha256 before OTA start", chunk.firmwareVersion,
+                  chunk.responseTopic);
+    _setState(OTAV5_ERROR);
+    return false;
+  }
 
   _setState(OTAV5_RECEIVING);
 
@@ -632,6 +717,14 @@ void MQTTOTAv5::_completeChunkedOTA(const OTAv5ChunkData &chunk) {
   _setState(OTAV5_VALIDATING);
 
   _finishSha256Digest(); // finalize the digest once
+
+  if (_requireSig && _securityMode < SECURITY_HMAC_SHA256) {
+    _publishError("Signature required by policy — firmware rejected",
+                  chunk.firmwareVersion, chunk.responseTopic);
+    _cleanupChunkedOTA(true);
+    _setState(OTAV5_ERROR);
+    return;
+  }
 
   if (_securityMode == SECURITY_ECDSA_SHA256) {
     if (_ctx.expectedEcdsa.isEmpty()) {
@@ -962,11 +1055,16 @@ bool MQTTOTAv5::_verifyImageHeader(const uint8_t *data, size_t len) {
     return false;
   }
 
-  // Log the embedded app description
+  // Log and validate the embedded app description magic word
   esp_app_desc_t appDesc;
   memcpy(&appDesc,
          data + sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t),
          sizeof(esp_app_desc_t));
+  if (appDesc.magic_word != ESP_APP_DESC_MAGIC_WORD) {
+    Serial.printf("[MQTTOTAv5] Bad app_desc magic: 0x%08X\n",
+                  (unsigned)appDesc.magic_word);
+    return false;
+  }
   Serial.printf("[MQTTOTAv5] Image version: %s  IDF: %s\n", appDesc.version,
                 appDesc.idf_ver);
 
@@ -1004,8 +1102,65 @@ size_t MQTTOTAv5::getFreeOTASpace() const {
 
 // Version check
 
+bool MQTTOTAv5::_looksLikeSemVer(const String &v) {
+  String s = v;
+  s.trim();
+  if (s.startsWith("v") || s.startsWith("V")) {
+    s = s.substring(1);
+  }
+  return s.length() > 0 && isdigit((unsigned char)s[0]);
+}
+
+int MQTTOTAv5::_compareSemVer(const String &aRaw, const String &bRaw) {
+  auto clean = [](String s) -> String {
+    s.trim();
+    if (s.startsWith("v") || s.startsWith("V"))
+      s = s.substring(1);
+    int dash = s.indexOf('-');
+    if (dash >= 0)
+      s = s.substring(0, dash);
+    int plus = s.indexOf('+');
+    if (plus >= 0)
+      s = s.substring(0, plus);
+    return s;
+  };
+  String a = clean(aRaw);
+  String b = clean(bRaw);
+  int ai = 0, bi = 0;
+  for (int part = 0; part < 4; ++part) {
+    long av = 0, bv = 0;
+    if (ai < (int)a.length()) {
+      int dot = a.indexOf('.', ai);
+      String seg = (dot < 0) ? a.substring(ai) : a.substring(ai, dot);
+      av = seg.toInt();
+      ai = (dot < 0) ? (int)a.length() : (dot + 1);
+    }
+    if (bi < (int)b.length()) {
+      int dot = b.indexOf('.', bi);
+      String seg = (dot < 0) ? b.substring(bi) : b.substring(bi, dot);
+      bv = seg.toInt();
+      bi = (dot < 0) ? (int)b.length() : (dot + 1);
+    }
+    if (av != bv)
+      return (av > bv) ? 1 : -1;
+  }
+  return 0;
+}
+
 bool MQTTOTAv5::_checkVersionDiff(const String &newVer) const {
-  return (newVer != _firmwareVersion && !newVer.isEmpty());
+  if (newVer.isEmpty() || newVer == _firmwareVersion)
+    return false;
+  if (!_allowDowngrade && _looksLikeSemVer(_firmwareVersion) &&
+      _looksLikeSemVer(newVer)) {
+    int cmp = _compareSemVer(newVer, _firmwareVersion);
+    if (cmp <= 0) {
+      Serial.printf(
+          "[MQTTOTAv5] Anti-downgrade rejected target '%s' (current '%s')\n",
+          newVer.c_str(), _firmwareVersion.c_str());
+      return false;
+    }
+  }
+  return true;
 }
 
 // State management
