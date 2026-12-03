@@ -111,7 +111,10 @@ void loop() {
 
 ### 3. Backend Implementation
 
-To use MQTTOTA in your project, you'll need an MQTT/MQTTS/MQTTv5.0 server to manage OTA updates. You can implement your own backend using our reference repository:
+To use MQTTOTA in your project, you'll need an MQTT/MQTTS/MQTTv5.0 server to manage OTA updates. You can deploy our unified full-stack IoT platform or implement your own backend using our reference repositories:
+
+**Unified Full-Stack IoT Platform & Embedded MQTT 5.0 OTA Engine**
+- **Backend & Embedded Broker (`IoT.Api`):** [github.com/JorgeGBeltre/IoT.Api](https://github.com/JorgeGBeltre/IoT.Api) — .NET 8 Clean Architecture backend featuring `EmbeddedMqttBroker` (`:1883` / `:8883` TLS) and `FirmwareOtaService`, streaming Base64-chunked `.bin` images over `ota/<ChipID>` with MQTT 5.0 `UserProperties` (`firmware_version`, `sha256`, `hmac_sig`, `target_model`), managed visually via **[IoT.Front](https://github.com/JorgeGBeltre/IoT.Front)** and **[IoT.App](https://github.com/JorgeGBeltre/IoT.App)**.
 
 **MQTT/MQTTS/MQTTv5.0 Broker support OTA Updates**
 - **Repository:** [github.com/Ruben890/Mqtt-Broker](https://github.com/Ruben890/Mqtt-Broker)
@@ -421,6 +424,7 @@ handle() → non-blocking restart
 ##  Broker Compatibility
 
 Tested with:
+- **[IoT.Api Embedded MQTT 5.0 Broker](https://github.com/JorgeGBeltre/IoT.Api)** (`MQTTnet.Server` `:1883` / `:8883` TLS with native `FirmwareOtaService` MQTT 5.0 `UserProperties` `sha256`, `hmac_sig`, and `target_model` streaming)
 - [Mosquitto](https://mosquitto.org/) 2.0+ (with MQTT 5.0 enabled)
 - [EMQX](https://www.emqx.com/) 5.0+
 - [HiveMQ Cloud](https://www.hivemq.com/) (MQTT 5.0 plan)
